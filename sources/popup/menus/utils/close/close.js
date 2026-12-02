@@ -16,6 +16,16 @@
     
     const closeParams = storage.config.otrs.CLOSE.find(u => u.servicio === info.Servicio && u.falla === falla);
 
+    // Detectar si el ticket pertenece a Fiscalizadores / Centro de Control
+    const isFiscalizador = Boolean(
+        (info['Categoría del Ticket'] && info['Categoría del Ticket'].toUpperCase().includes('CENTRO DE CONTROL')) ||
+        info['Equipo Centro de Control'] ||
+        info['Equipo CC'] ||
+        info['Ubicación Equipo Centro de Control'] ||
+        info['Ubicación Equipo CC'] ||
+        info.DynamicField_UBICACIONEQUIPOCC
+    );
+
     // ========== 2. POBLAR FORMULARIO Y AUTORRELLENADOS ==========
     const $form = $('form#closeTickets');
     $form.find('[name="rotulo"]').val(info.rotulo || '');
@@ -787,6 +797,46 @@
         }
 
         try {
+            const finalizarCierreValidado = async (middlewareFinal, stateName) => {
+                if (middlewareFinal) {
+                    const ticketNum = info.ticket || info.TicketNumber || info.id;
+                    const nuevoEstadoLocal = isAnulado ? 'ANULADO POR ASEGURAMIENTO' : 'VALIDADO POR ASEGURAMIENTO';
+
+                    // Actualización local y sincronización en bloque protegido con timeout.
+                    // Sync y reload corren en paralelo; ninguna puede bloquear el cierre de interfaz.
+                    const withTimeout = (promise, ms, label) => Promise.race([
+                        Promise.resolve(promise),
+                        new Promise((_, reject) => setTimeout(() => reject(new Error(`Timeout ${label}`)), ms))
+                    ]);
+
+                    try {
+                        updateLocalTicketState(ticketNum, nuevoEstadoLocal);
+
+                        const tasks = [];
+                        if (typeof Salem !== 'undefined' && Salem.core && Salem.core.runtime && typeof Salem.core.runtime.sync === 'function') {
+                            tasks.push(withTimeout(Salem.core.runtime.sync(), 3000, 'sync'));
+                        }
+                        if (Salem.core && Salem.core.runtime && typeof Salem.core.runtime.reload === 'function') {
+                            tasks.push(withTimeout(Salem.core.runtime.reload(), 3000, 'reload'));
+                        }
+
+                        await Promise.allSettled(tasks);
+                    } catch (syncErr) {
+                        console.warn('[Salem] Sincronización en segundo plano advertencia:', syncErr);
+                    } finally {
+                        // Cierre de interfaz garantizado: refresca la vista de OTOBO y cierra el popup
+                        window.close();
+                    }
+                } else {
+                    Salem.utils.toast({
+                        title: 'Error de transición final',
+                        message: `No fue posible confirmar el cambio al estado ${stateName}. Verifique el estado del ticket en OTOBO.`,
+                        type: 'error',
+                        noHide: true
+                    });
+                }
+            };
+
             if (data.falla === 'ATENCION A SOLICITUD' && !isAnulado) {
                 completeForm.NewStateID = '33';
                 await Salem.otrs.ajax(completeForm);
@@ -796,6 +846,13 @@
                     await Salem.core.runtime.reload();
                     window.close();
                 }
+            } else if (isFiscalizador) {
+                // Fiscalizadores (Centro de Control): transición directa en un solo paso vía AgentTicketClose a estado 42
+                completeForm.NewStateID = '42';
+                await Salem.otrs.ajax(completeForm);
+
+                const middlewareFinal = await Salem.otrs.middleware({ isState: 'VALIDADO POR ASEGURAMIENTO' });
+                await finalizarCierreValidado(middlewareFinal, 'VALIDADO POR ASEGURAMIENTO');
             } else {
                 // Primer paso: Cierre a RESUELTO (con Tipo EVENTO y Falla ANULADO POR ASEGURAMIENTO si fue marcado)
                 await Salem.otrs.ajax(completeForm);
@@ -833,43 +890,7 @@
 
                     // Validación del segundo POST
                     const middlewareFinal = await Salem.otrs.middleware({ isState: targetState.name });
-                    if (middlewareFinal) {
-                        const ticketNum = info.ticket || info.TicketNumber || info.id;
-                        const nuevoEstadoLocal = isAnulado ? 'ANULADO POR ASEGURAMIENTO' : 'VALIDADO POR ASEGURAMIENTO';
-
-                        // Actualización local y sincronización en bloque protegido con timeout.
-                        // Sync y reload corren en paralelo; ninguna puede bloquear el cierre de interfaz.
-                        const withTimeout = (promise, ms, label) => Promise.race([
-                            Promise.resolve(promise),
-                            new Promise((_, reject) => setTimeout(() => reject(new Error(`Timeout ${label}`)), ms))
-                        ]);
-
-                        try {
-                            updateLocalTicketState(ticketNum, nuevoEstadoLocal);
-
-                            const tasks = [];
-                            if (typeof Salem !== 'undefined' && Salem.core && Salem.core.runtime && typeof Salem.core.runtime.sync === 'function') {
-                                tasks.push(withTimeout(Salem.core.runtime.sync(), 3000, 'sync'));
-                            }
-                            if (Salem.core && Salem.core.runtime && typeof Salem.core.runtime.reload === 'function') {
-                                tasks.push(withTimeout(Salem.core.runtime.reload(), 3000, 'reload'));
-                            }
-
-                            await Promise.allSettled(tasks);
-                        } catch (syncErr) {
-                            console.warn('[Salem] Sincronización en segundo plano advertencia:', syncErr);
-                        } finally {
-                            // Cierre de interfaz garantizado: refresca la vista de OTOBO y cierra el popup
-                            window.close();
-                        }
-                    } else {
-                        Salem.utils.toast({
-                            title: 'Error de transición final',
-                            message: `No fue posible confirmar el cambio al estado ${targetState.name}. Verifique el estado del ticket en OTOBO.`,
-                            type: 'error',
-                            noHide: true
-                        });
-                    }
+                    await finalizarCierreValidado(middlewareFinal, targetState.name);
                 }
             }
         } catch (error) {

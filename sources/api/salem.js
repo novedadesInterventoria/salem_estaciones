@@ -583,34 +583,104 @@
       });
     },
     /**
+     * @description Obtiene de forma silenciosa un ChallengeToken fresco desde OTOBO
+     * sin recargar la pestaña activa.
+     *
+     * @returns {Promise<string|null>} Nuevo ChallengeToken o null si la sesión expiró / falló la red.
+     */
+    _freshToken: null,
+    _refreshChallengeToken: async () => {
+      try {
+        const html = await $.ajax({
+          url: Salem.rules.routes.otrs,
+          type: "GET",
+          data: { Action: "AgentTicketPhone1" },
+        });
+        if (typeof html !== "string") return null;
+
+        if (html.includes('name="User"') && html.includes('name="Password"')) {
+          console.warn("Salem :: Sesión de OTOBO expirada, se requiere iniciar sesión nuevamente.");
+          return null;
+        }
+
+        let newToken = null;
+        if (typeof DOMParser !== "undefined") {
+          const doc = new DOMParser().parseFromString(html, "text/html");
+          const input = doc.querySelector('input[name="ChallengeToken"]');
+          if (input && input.value) newToken = input.value;
+        }
+        if (!newToken) {
+          const match = html.match(/<input[^>]*name=["']ChallengeToken["'][^>]*value=["']([^"']+)["']/i);
+          if (match && match[1]) newToken = match[1];
+        }
+
+        if (newToken) {
+          Salem.otrs._freshToken = newToken;
+          if (typeof $ === "function") {
+            const $domToken = $('input[name="ChallengeToken"]');
+            if ($domToken.length) $domToken.val(newToken);
+          }
+          return newToken;
+        }
+        return null;
+      } catch (err) {
+        console.error("Salem :: Error al refrescar ChallengeToken:", err);
+        return null;
+      }
+    },
+    /**
      * @description Envía una solicitud AJAX autenticada hacia la API de OTOBO incluyendo el ChallengeToken.
      * Soporta transformación automática de respuesta a DOM sanitizado, formulario o JSON.
      *
-     * @param {Object} payload       - Parámetros y acciones de OTOBO (Action, TicketID, etc.).
-     * @param {string} [token]       - ChallengeToken explícito opcional.
+     * @param {Object} payload          - Parámetros y acciones de OTOBO (Action, TicketID, etc.).
+     * @param {string} [token]          - ChallengeToken explícito opcional.
+     * @param {boolean} [_retried=false] - Bandera interna para evitar bucles infinitos de reintento.
      *
      * @returns {Promise<any>} Respuesta procesada de OTOBO o null si falla la autenticación.
      */
-    ajax: (payload, token) => {
+    ajax: (payload, token, _retried = false) => {
       return new Promise(async (resolve) => {
-        info =
-          typeof token != "undefined"
-            ? { token }
-            : await Salem.core.runtime.getInfo();
+        let resolvedToken = typeof token != "undefined"
+          ? token
+          : (Salem.otrs._freshToken || null);
 
-        if (!info || !info.token) {
+        if (!resolvedToken) {
+          const info = await Salem.core.runtime.getInfo();
+          resolvedToken = info && info.token ? info.token : null;
+        }
+
+        if (!resolvedToken && !_retried) {
+          resolvedToken = await Salem.otrs._refreshChallengeToken();
+        }
+
+        if (!resolvedToken) {
           console.warn("Salem :: No se pudo obtener el ChallengeToken. Verifique que la pestaña de OTOBO esté activa y cargada.");
           resolve(null);
           return;
         }
 
-        payload.ChallengeToken = info.token;
+        payload.ChallengeToken = resolvedToken;
         let params = $.param(payload, true);
         $.ajax({
           url: Salem.rules.routes.otrs,
           type: payload.type ? payload.type : "POST",
           data: params,
-          success: (res) => {
+          success: async (res) => {
+            const isTokenError =
+              typeof res === "string" &&
+              (res.includes("Invalid ChallengeToken") ||
+                (res.includes("ChallengeToken") && res.includes("Error")) ||
+                (payload.transform === "form" && !res.includes('name="FormID"')));
+
+            if (isTokenError && !_retried) {
+              Salem.otrs._freshToken = null;
+              const freshToken = await Salem.otrs._refreshChallengeToken();
+              if (freshToken) {
+                resolve(await Salem.otrs.ajax({ ...payload }, freshToken, true));
+                return;
+              }
+            }
+
             let processed = (typeof res === "string" && (payload.transform === "dom" || payload.transform === "form" || payload.transform === "info"))
               ? Salem.utils.cleanCspHtml(res)
               : res;
@@ -618,6 +688,10 @@
               ? Salem.utils.parse[payload.transform](processed)
               : processed;
             resolve(result);
+          },
+          error: (xhr, status, err) => {
+            console.error("Salem :: Error en solicitud AJAX a OTOBO:", status, err);
+            resolve(null);
           },
         });
       });

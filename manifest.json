@@ -1,6 +1,6 @@
 {
     "name": "Salem",
-    "version": "1.2.3.7",
+    "version": "1.2.3.9",
     "manifest_version": 3,
     "description": "Automatización y gestión centralizada de mantenimientos preventivos y rutinarios de equipos en la plataforma Salem Estaciones.",
     "content_scripts": [
@@ -22,7 +22,7 @@
         }
     ],
     "background": {
-        "service_worker": "/sources/api/background.js"
+        "service_worker": "sources/api/background.js"
     },
     "icons": {
         "32": "icons/salem_32x32.png",

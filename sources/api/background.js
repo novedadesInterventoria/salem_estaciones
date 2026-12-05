@@ -1,8 +1,8 @@
 // background.js - Service Worker principal de Salem V1.2.3.5
 
 importScripts(
-  "/sources/api/sw-rules.js",
-  "/sources/api/sw-queue.js"
+  "sw-rules.js",
+  "sw-queue.js"
 );
 
 console.log("[SALEM] Service Worker background script loaded");

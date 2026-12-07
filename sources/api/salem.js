@@ -588,7 +588,6 @@
      *
      * @returns {Promise<string|null>} Nuevo ChallengeToken o null si la sesión expiró / falló la red.
      */
-    _freshToken: null,
     _refreshChallengeToken: async () => {
       try {
         const html = await $.ajax({
@@ -615,7 +614,6 @@
         }
 
         if (newToken) {
-          Salem.otrs._freshToken = newToken;
           if (typeof $ === "function") {
             const $domToken = $('input[name="ChallengeToken"]');
             if ($domToken.length) $domToken.val(newToken);
@@ -640,9 +638,7 @@
      */
     ajax: (payload, token, _retried = false) => {
       return new Promise(async (resolve) => {
-        let resolvedToken = typeof token != "undefined"
-          ? token
-          : (Salem.otrs._freshToken || null);
+        let resolvedToken = typeof token != "undefined" ? token : null;
 
         if (!resolvedToken) {
           const info = await Salem.core.runtime.getInfo();
@@ -666,14 +662,13 @@
           type: payload.type ? payload.type : "POST",
           data: params,
           success: async (res) => {
+            const isReadOrFormFetch = (payload.type === "GET") || (payload.Action === "AgentTicketPhone1" && !payload.Subaction);
             const isTokenError =
               typeof res === "string" &&
               (res.includes("Invalid ChallengeToken") ||
-                (res.includes("ChallengeToken") && res.includes("Error")) ||
                 (payload.transform === "form" && !res.includes('name="FormID"')));
 
-            if (isTokenError && !_retried) {
-              Salem.otrs._freshToken = null;
+            if (isReadOrFormFetch && !_retried && isTokenError) {
               const freshToken = await Salem.otrs._refreshChallengeToken();
               if (freshToken) {
                 resolve(await Salem.otrs.ajax({ ...payload }, freshToken, true));
